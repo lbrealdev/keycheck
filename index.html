@@ -124,6 +124,7 @@ build();
 document.getElementById("finish").onclick = () => { document.activeElement.blur(); finish(); };
 document.getElementById("reset").onclick = () => { document.activeElement.blur(); reset(); };
 window.addEventListener("keydown", onKey);
+window.addEventListener("keyup", onKey);
 paint();
 </script>
 </body>
