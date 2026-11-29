@@ -12,14 +12,20 @@
   p { margin: 0 0 16px; color: #555; max-width: 820px; }
   .kb { display: flex; align-items: flex-start; gap: 18px; padding: 10px; background: #fff; border: 1px solid #ddd; border-radius: 10px; overflow-x: auto; max-width: 100%; }
   .block { flex: 0 0 auto; }
-  .side { display: flex; flex-direction: column; gap: 8px; }
+  .side { display: flex; flex-direction: column; }
   .row { display: flex; }
+  .arrows { margin-top: 50px; }
   .gap { flex: 0 0 auto; height: 44px; margin: 3px; }
+  /* One unit is 50px: a 44px key plus 3px of margin on each side, so the
+     horizontal and vertical pitch match and every key is a 44x44 square. */
   .key { flex: 0 0 auto; height: 44px; margin: 3px; padding: 0; border: 1px solid #ccc; border-radius: 6px; background: #fafafa; color: inherit; font: inherit; font-size: 13px; display: flex; align-items: center; justify-content: center; cursor: pointer; user-select: none; }
   .ok { background: #d8f3dc; border-color: #2d8a4e; }
   .bad { background: #f8d7da; border-color: #c0392b; font-weight: 600; }
-  .pad { display: grid; grid-template-columns: repeat(4, 44px); grid-template-rows: repeat(5, 44px); }
-  .pad .key { width: auto; height: auto; }
+  /* Numpad cells are one unit (50px), so the pitch matches the main block. The
+     block starts 50px down to line up with the number row, and its keys keep
+     the same margins as everywhere else rather than filling the cell. */
+  .pad { display: grid; grid-template-columns: repeat(4, 50px); grid-template-rows: repeat(5, 50px); margin-top: 50px; }
+  .pad .key { width: auto; height: auto; margin: 3px; }
   .bar { display: flex; gap: 16px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
   button.act { padding: 8px 14px; font: inherit; border: 1px solid #999; border-radius: 6px; background: #fff; cursor: pointer; }
   .report { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 16px; max-width: 760px; }
@@ -48,7 +54,7 @@
   <div id="lists"></div>
 </div>
 <script>
-const U = 44;
+const U = 50; // one unit: 44px key + 3px margin each side, both axes
 const FKEYS = Array.from({length: 12}, (_, i) => ["F" + (i + 1), "F" + (i + 1)]);
 
 // Main block. Every row totals exactly 15 units; null is a fixed-width spacer
@@ -58,8 +64,8 @@ const ROWS = [
   [["Backquote", "`"], ..."1234567890".split("").map(d => ["Digit" + d, d]), ["Minus", "-"], ["Equal", "="], ["Backspace", "Backspace", 2]],
   [["Tab", "Tab", 1.5], ..."QWERTYUIOP".split("").map(c => ["Key" + c, c]), ["BracketLeft", "["], ["BracketRight", "]"], ["Backslash", "\\", 1.5]],
   [["CapsLock", "Caps", 1.75], ..."ASDFGHJKL".split("").map(c => ["Key" + c, c]), ["Semicolon", ";"], ["Quote", "'"], ["Enter", "Enter", 2.25]],
-  [["ShiftLeft", "Shift", 1.25], ["IntlBackslash", "\\"], ..."ZXCVBNM".split("").map(c => ["Key" + c, c]), ["Comma", ","], ["Period", "."], ["Slash", "/"], ["ShiftRight", "Shift", 2.75]],
-  [["ControlLeft", "Ctrl", 1.25], ["MetaLeft", "Win", 1.25], ["AltLeft", "Alt", 1.25], ["Space", "Space", 7.5], ["AltRight", "AltGr", 1.25], ["ContextMenu", "Menu", 1.25], ["ControlRight", "Ctrl", 1.25]],
+  [["ShiftLeft", "Shift", 2.25], ..."ZXCVBNM".split("").map(c => ["Key" + c, c]), ["Comma", ","], ["Period", "."], ["Slash", "/"], ["ShiftRight", "Shift", 2.75]],
+  [["ControlLeft", "Ctrl", 1.25], ["MetaLeft", "Win", 1.25], ["AltLeft", "Alt", 1.25], ["Space", "Space", 6.25], ["AltRight", "AltGr", 1.25], ["MetaRight", "Win", 1.25], ["ContextMenu", "Menu", 1.25], ["ControlRight", "Ctrl", 1.25]],
 ];
 
 // Navigation cluster: the 3x3 block above the arrows, then an inverted-T arrow pad.
@@ -124,6 +130,7 @@ function build() {
   const side = document.getElementById("side");
   for (const row of NAV) side.appendChild(makeRow(row));
   const arrowPad = document.createElement("div");
+  arrowPad.className = "arrows";
   for (const row of ARROWS) arrowPad.appendChild(makeRow(row));
   side.appendChild(arrowPad);
 

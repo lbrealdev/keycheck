@@ -16,7 +16,7 @@ Because the app lives in `index.html` at the repository root, it can also be ser
 ## What it detects and limits
 
 - Detects standard keyboard `keydown` and `keyup` events (so keys that only emit `keyup` in some browsers, such as `PrintScreen`, are also captured) and displays the last key code received.
-- The on-screen grid represents a full 104-key layout: the main block, the navigation cluster with the inverted-T arrow pad, and the numpad (104 keys). Keys outside that set still appear in the "Last key" readout.
+- The on-screen grid represents a full-size ANSI layout (104 keys): the main block, the navigation cluster with the inverted-T arrow pad, and the numpad. Keys outside that set still appear in the "Last key" readout. Every key is drawn on a single 50px grid, so the three blocks line up on the same six rows.
 - Clicking a key marks it faulty by hand. After **Finish test**, clicking an already-faulty key once puts it back in the "did not respond" list, so a finished report never holds an ambiguous state.
 - Browsers cannot detect keys handled purely in hardware or firmware, such as `Fn`, as well as some vendor-specific or OS-reserved keys and shortcuts.
 
