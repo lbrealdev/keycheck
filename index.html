@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>KeyCheck</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+  body { margin: 0; padding: 24px; font: 14px/1.4 system-ui, sans-serif; background: #f6f6f6; color: #1a1a1a; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p { margin: 0 0 16px; color: #555; }
+  .kb { display: inline-block; padding: 10px; background: #fff; border: 1px solid #ddd; border-radius: 10px; }
+  .row { display: flex; }
+  .key { height: 44px; margin: 3px; border: 1px solid #ccc; border-radius: 6px; background: #fafafa; display: flex; align-items: center; justify-content: center; font-size: 13px; cursor: pointer; user-select: none; }
+  .ok { background: #d8f3dc; border-color: #2d8a4e; }
+  .bad { background: #f8d7da; border-color: #c0392b; font-weight: 600; }
+  .bar { display: flex; gap: 16px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
+  button.act { padding: 8px 14px; font: inherit; border: 1px solid #999; border-radius: 6px; background: #fff; cursor: pointer; }
+  .report { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 16px; max-width: 760px; }
+  .report h2 { font-size: 16px; margin: 0 0 8px; }
+  .report ul { margin: 4px 0 0; padding-left: 20px; }
+  .muted { color: #777; }
+</style>
+</head>
+<body>
+<h1>KeyCheck</h1>
+<p>Press every key once. Keys that respond turn green. Click a key to mark it as faulty. Press "Finish test" to mark every key you did not press as not responding. Fn cannot be detected by a browser. Everything stays in this page; nothing is sent anywhere.</p>
+<div class="kb" id="kb"></div>
+<div class="bar">
+  <span id="count"></span>
+  <span class="muted" id="last">Last key: none</span>
+  <button class="act" id="finish">Finish test</button>
+  <button class="act" id="reset">Reset</button>
+</div>
+<div class="report" id="report" hidden>
+  <h2 id="verdict"></h2>
+  <div id="lists"></div>
+</div>
+<script>
+const U = 44;
+const ROWS = [
+  [["Escape","Esc"], ...Array.from({length:12},(_,i)=>["F"+(i+1),"F"+(i+1)]), ["Delete","Del"]],
+  [["Backquote","`"], ..."1234567890".split("").map(d=>["Digit"+d,d]), ["Minus","-"], ["Equal","="], ["Backspace","Backspace",2]],
+  [["Tab","Tab",1.5], ..."QWERTYUIOP".split("").map(c=>["Key"+c,c]), ["BracketLeft","["], ["BracketRight","]"], ["Backslash","\\",1.5]],
+  [["CapsLock","Caps",1.75], ..."ASDFGHJKL".split("").map(c=>["Key"+c,c]), ["Semicolon",";"], ["Quote","'"], ["Enter","Enter",2.25]],
+  [["ShiftLeft","Shift",1.25], ["IntlBackslash","<"], ..."ZXCVBNM".split("").map(c=>["Key"+c,c]), ["Comma",","], ["Period","."], ["Slash","/"], ["ShiftRight","Shift",2.75]],
+  [["ControlLeft","Ctrl",1.25], ["MetaLeft","Win",1.25], ["AltLeft","Alt",1.25], ["Space","Space",5.5], ["AltRight","AltGr",1.25], ["ControlRight","Ctrl",1.25], ["ArrowLeft","\u2190"], ["ArrowUp","\u2191"], ["ArrowDown","\u2193"], ["ArrowRight","\u2192"]],
+];
+const keys = {};      // code -> {label, el}
+const state = {};     // code -> "" | "ok" | "faulty" | "silent"
+let finished = false;
+
+function build() {
+  const kb = document.getElementById("kb");
+  for (const row of ROWS) {
+    const r = document.createElement("div");
+    r.className = "row";
+    for (const [code, label, w = 1] of row) {
+      const el = document.createElement("div");
+      el.className = "key";
+      el.textContent = label;
+      el.title = code;
+      el.style.width = (w * U - 6) + "px";
+      el.onclick = () => toggleFaulty(code);
+      r.appendChild(el);
+      keys[code] = { label, el };
+      state[code] = "";
+    }
+    kb.appendChild(r);
+  }
+}
+
+function paint() {
+  const all = Object.keys(state);
+  for (const code of all) {
+    const s = state[code];
+    keys[code].el.className = "key" + (s === "ok" ? " ok" : s ? " bad" : "");
+  }
+  const ok = all.filter(c => state[c] === "ok").length;
+  const bad = all.filter(c => state[c] === "faulty" || state[c] === "silent").length;
+  document.getElementById("count").textContent = `${ok} OK, ${bad} faulty, ${all.length - ok - bad} not pressed (of ${all.length})`;
+  renderReport();
+}
+
+function renderReport() {
+  const box = document.getElementById("report");
+  box.hidden = !finished;
+  if (!finished) return;
+  const list = s => Object.keys(state).filter(c => state[c] === s).map(c => keys[c].label + " (" + c + ")");
+  const faulty = list("faulty"), silent = list("silent");
+  document.getElementById("verdict").textContent = faulty.length + silent.length === 0
+    ? "All keys responded."
+    : `${faulty.length + silent.length} faulty key(s) found, highlighted in red above.`;
+  const section = (title, items) => items.length ? `<p><b>${title}</b></p><ul>${items.map(i => `<li>${i}</li>`).join("")}</ul>` : "";
+  document.getElementById("lists").innerHTML =
+    section("Did not respond", silent) + section("Marked faulty by hand", faulty);
+}
+
+function onKey(e) {
+  e.preventDefault();
+  document.getElementById("last").textContent = "Last key: " + (e.code || e.key);
+  if (e.code in state && state[e.code] !== "faulty") state[e.code] = "ok";
+  paint();
+}
+
+function toggleFaulty(code) {
+  state[code] = state[code] === "faulty" ? "" : "faulty";
+  paint();
+}
+
+function finish() {
+  for (const c in state) if (!state[c]) state[c] = "silent";
+  finished = true;
+  paint();
+}
+
+function reset() {
+  for (const c in state) state[c] = "";
+  finished = false;
+  document.getElementById("last").textContent = "Last key: none";
+  paint();
+}
+
+build();
+document.getElementById("finish").onclick = () => { document.activeElement.blur(); finish(); };
+document.getElementById("reset").onclick = () => { document.activeElement.blur(); reset(); };
+window.addEventListener("keydown", onKey);
+paint();
+</script>
+</body>
+</html>
