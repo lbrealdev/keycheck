@@ -87,14 +87,25 @@ const FKEYS = Array.from({length: 12}, (_, i) => ["F" + (i + 1), "F" + (i + 1)])
 
 // Main block. Every row totals exactly 15 units; null is a fixed-width spacer
 // standing in for the physical gaps of a 104-key board.
-const ROWS = [
+const BASE_ROWS = [
   [["Escape", "Esc"], null, ...FKEYS, null],
   [["Backquote", "`"], ..."1234567890".split("").map(d => ["Digit" + d, d]), ["Minus", "-"], ["Equal", "="], ["Backspace", "Backspace", 2]],
   [["Tab", "Tab", 1.5], ..."QWERTYUIOP".split("").map(c => ["Key" + c, c]), ["BracketLeft", "["], ["BracketRight", "]"], ["Backslash", "\\", 1.5]],
   [["CapsLock", "Caps", 1.75], ..."ASDFGHJKL".split("").map(c => ["Key" + c, c]), ["Semicolon", ";"], ["Quote", "'"], ["Enter", "Enter", 2.25]],
-  [["ShiftLeft", "Shift", 2.25], ..."ZXCVBNM".split("").map(c => ["Key" + c, c]), ["Comma", ","], ["Period", "."], ["Slash", "/"], ["ShiftRight", "Shift", 2.75]],
-  [["ControlLeft", "Ctrl", 1.25], ["MetaLeft", "Win", 1.25], ["AltLeft", "Alt", 1.25], ["Space", "Space", 6.25], ["AltRight", "AltGr", 1.25], ["MetaRight", "Win", 1.25], ["ContextMenu", "Menu", 1.25], ["ControlRight", "Ctrl", 1.25]],
 ];
+const LETTER_ROW = "ZXCVBNM".split("").map(c => ["Key" + c, c]);
+const LOWER_TAIL = [["Comma", ","], ["Period", "."], ["Slash", "/"], ["ShiftRight", "Shift", 2.75]];
+const BOTTOM_ROW = [["ControlLeft", "Ctrl", 1.25], ["MetaLeft", "Win", 1.25], ["AltLeft", "Alt", 1.25], ["Space", "Space", 6.25], ["AltRight", "AltGr", 1.25], ["MetaRight", "Win", 1.25], ["ContextMenu", "Menu", 1.25], ["ControlRight", "Ctrl", 1.25]];
+
+// The bottom letter row is where ANSI and ISO differ in key count: ISO splits the
+// left Shift and puts the extra key between Shift and Z. Both variants total
+// exactly 15 units, so the grid stays aligned whichever one is drawn.
+function mainRows(iso) {
+  const bottom = iso
+    ? [["ShiftLeft", "Shift", 1.25], ["IntlBackslash", "<", 1], ...LETTER_ROW, ...LOWER_TAIL]
+    : [["ShiftLeft", "Shift", 2.25], ...LETTER_ROW, ...LOWER_TAIL];
+  return [...BASE_ROWS, bottom, BOTTOM_ROW];
+}
 
 // Navigation cluster: the 3x3 block above the arrows, then an inverted-T arrow pad.
 const NAV = [
@@ -116,19 +127,12 @@ const PAD = [
   ["Numpad0", "0", 5, 1, 1, 2], ["NumpadDecimal", ".", 5, 3, 1, 1],
 ];
 
-// Which block each drawn key belongs to. A laptop may simply not have the numpad,
-// the 3x3 navigation block, or the three system keys, so each block is scored
-// separately instead of turning a missing block into a wall of false failures.
+// Which block each drawn key belongs to. build() fills this in from the grid it
+// actually drew, because the numpad, the navigation block, the system keys and the
+// Menu key are all optional on a real board.
 const GROUP = Object.create(null);
-for (const row of ROWS) for (const cell of row) if (cell) GROUP[cell[0]] = "main";
-for (const row of NAV) for (const cell of row) if (cell) GROUP[cell[0]] = "nav";
-for (const row of ARROWS) for (const cell of row) if (cell) GROUP[cell[0]] = "arrows";
-for (const cell of PAD) GROUP[cell[0]] = "pad";
-for (const code of ["PrintScreen", "ScrollLock", "Pause"]) GROUP[code] = "sys";
-// Many laptop keyboards have no dedicated Menu key; it lives on the Fn layer.
-GROUP["ContextMenu"] = "menu";
 
-const keys = Object.create(null);  // code -> {label, el}
+const keys = Object.create(null);  // code -> {label, baseLabel, el}
 const state = Object.create(null); // code -> "" | "ok" | "faulty" | "silent" | "untested"
 const observed = Object.create(null); // code -> true, every code the browser reported
 const chars = Object.create(null);    // code -> the character that code produced
@@ -136,6 +140,9 @@ let finished = false;
 let layoutMap = null;
 let boardMode = "auto"; // "auto" | "full" | "tkl" | "laptop", the manual block declaration
 let userDeclared = false; // whether the selector was ever changed by hand
+// ISO boards have one more key in the bottom letter row than ANSI ones. The grid is
+// redrawn when that changes, because the row cannot be laid out both ways at once.
+let isoDrawn = false;
 
 // getLayoutMap reports the character each physical key produces on the layout the
 // OS has active. Only Chromium exposes it, so the same table is also matched against
@@ -165,12 +172,24 @@ function matchLayout(read) {
 function layoutInfo() {
   if (layoutMap) {
     const name = matchLayout(c => layoutMap.get(c));
-    if (name) return { name, source: "browser layout map" };
+    if (name) return { name, source: "map" };
   }
   const typed = matchLayout(c => chars[c]);
-  if (typed) return { name: typed, source: "keys you typed" };
-  if (layoutMap) return { name: "unrecognized", source: "browser layout map" };
+  if (typed) return { name: typed, source: "typed" };
+  if (layoutMap) return { name: "unrecognized", source: "map" };
   return { name: null, source: null };
+}
+
+function layoutLabel(lang) {
+  const info = layoutInfo();
+  if (!info.name) return null;
+  const src = info.source === "map"
+    ? (lang === "es" ? "mapa del navegador" : "browser layout map")
+    : (lang === "es" ? "teclas pulsadas" : "keys you typed");
+  const name = info.name === "unrecognized"
+    ? (lang === "es" ? "no reconocida" : "unrecognized")
+    : info.name;
+  return name + " (" + src + ")";
 }
 
 function layoutName() {
@@ -234,11 +253,21 @@ function makeRow(cells) {
   return r;
 }
 
-function build() {
+// The grid is drawn once per board variant. Rebuilding is cheaper and simpler than
+// mutating, and it keeps the DOM and the state keyed by exactly the same codes.
+function clear(el) {
+  while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+function build(iso) {
+  for (const code of Object.keys(keys)) { delete keys[code]; delete state[code]; }
+
   const main = document.getElementById("main");
-  for (const row of ROWS) main.appendChild(makeRow(row));
+  clear(main);
+  for (const row of mainRows(iso)) main.appendChild(makeRow(row));
 
   const side = document.getElementById("side");
+  clear(side);
   for (const row of NAV) {
     const r = makeRow(row);
     r.className = "row navrow";
@@ -250,12 +279,22 @@ function build() {
   side.appendChild(arrowPad);
 
   const pad = document.getElementById("pad");
+  clear(pad);
   for (const [code, label, row, col, rowSpan, colSpan] of PAD) {
     const el = makeKey(code, label, 0);
     el.style.gridRow = row + " / span " + rowSpan;
     el.style.gridColumn = col + " / span " + colSpan;
     pad.appendChild(el);
   }
+
+  // Rebuild the per-code block map from the grid that was actually drawn.
+  for (const code of Object.keys(GROUP)) delete GROUP[code];
+  for (const row of mainRows(iso)) for (const cell of row) if (cell) GROUP[cell[0]] = "main";
+  for (const row of NAV) for (const cell of row) if (cell) GROUP[cell[0]] = "nav";
+  for (const row of ARROWS) for (const cell of row) if (cell) GROUP[cell[0]] = "arrows";
+  for (const cell of PAD) GROUP[cell[0]] = "pad";
+  for (const code of ["PrintScreen", "ScrollLock", "Pause"]) GROUP[code] = "sys";
+  GROUP["ContextMenu"] = "menu";
 }
 
 // Dim the blocks the declared board does not have. Nothing is removed: a key from
@@ -325,6 +364,18 @@ function count() {
 // The layout map arrives asynchronously and may be missing, so the relabel and the
 // detect strip both run from paint(); calling it there keeps one source of truth.
 function paint() {
+  // A board that turned out to be ISO needs the extra key drawn, and one that turned
+  // out to be ANSI needs it gone. Rebuilding resets state, so carry it across.
+  const wantIso = !!observed["IntlBackslash"] || !!observed["IntlRo"];
+  if (wantIso !== isoDrawn) {
+    const carry = { state: Object.assign(Object.create(null), state), observed: Object.assign(Object.create(null), observed), chars: Object.assign(Object.create(null), chars), finished };
+    build(wantIso);
+    isoDrawn = wantIso;
+    for (const c in carry.state) if (c in state) state[c] = carry.state[c];
+    for (const c in carry.observed) observed[c] = carry.observed[c];
+    for (const c in carry.chars) chars[c] = carry.chars[c];
+    finished = carry.finished;
+  }
   applyLayoutLabels();
   for (const code of Object.keys(state)) {
     const s = state[code];
@@ -343,7 +394,7 @@ function renderDetect() {
   const info = layoutInfo();
   const seen = (flag, on, off) => (flag ? on : off);
   const layout = info.name
-    ? info.name + " (from " + info.source + ")"
+    ? layoutLabel("en")
     : (navigator.keyboard && navigator.keyboard.getLayoutMap
         ? "not readable yet, press a few keys"
         : "not readable in this browser, press a few keys");
@@ -422,6 +473,7 @@ const STR = {
     markedFaulty: "Marked faulty by hand",
     notTested: "Not tested, block never used",
     otherKeys: "Other keys seen, outside the drawn grid",
+    noChar: "no character",
     none: "none",
   },
   es: {
@@ -446,6 +498,7 @@ const STR = {
     markedFaulty: "Marcadas como fallo a mano",
     notTested: "Sin probar, bloque nunca usado",
     otherKeys: "Otras teclas vistas, fuera de la rejilla dibujada",
+    noChar: "sin car\u00e1cter",
     none: "ninguna",
   },
 };
@@ -467,7 +520,7 @@ function reportText() {
   out.push(t.generated + ": " + new Date().toISOString());
   out.push(t.browser + ": " + navigator.userAgent);
   out.push(t.osLang + ": " + (navigator.language || "unknown"));
-  out.push(t.layout + ": " + (info.name ? info.name + " (" + info.source + ")" : t.notDetected));
+  out.push(t.layout + ": " + (info.name ? layoutLabel(reportLang) : t.notDetected));
   out.push(t.declaration + ": " + t[boardMode] + " (" + (userDeclared ? t.fromSelector : t.fromDefault) + ")");
   out.push(t.shape + ": " + (s.iso ? t.iso : s.jis ? t.jis : t.ansi)
     + "; " + t.numpad + ": " + (s.pad ? t.keysSeen : t.noKeySeen)
@@ -486,7 +539,7 @@ function reportText() {
   const extra = extraKeys();
   if (extra.length) {
     out.push("");
-    out.push(...line(t.otherKeys, extra.map(k => k + " (" + (chars[k] || "no character") + ")")));
+    out.push(...line(t.otherKeys, extra.map(k => k + " (" + (chars[k] || t.noChar) + ")")));
   }
   return out.join("\n");
 }
@@ -584,6 +637,8 @@ if (navigator.keyboard && navigator.keyboard.getLayoutMap) {
   navigator.keyboard.getLayoutMap().then(map => { layoutMap = map; paint(); }).catch(() => {});
 }
 applyBoard();
+isoDrawn = !!observed["IntlBackslash"] || !!observed["IntlRo"];
+build(isoDrawn);
 paint();
 </script>
 </body>
