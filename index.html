@@ -21,6 +21,12 @@
   .key { flex: 0 0 auto; height: 44px; margin: 3px; padding: 0; border: 1px solid #ccc; border-radius: 6px; background: #fafafa; color: inherit; font: inherit; font-size: 13px; display: flex; align-items: center; justify-content: center; cursor: pointer; user-select: none; }
   .ok { background: #d8f3dc; border-color: #2d8a4e; }
   .bad { background: #f8d7da; border-color: #c0392b; font-weight: 600; }
+  /* A block this keyboard never used is neither a pass nor a failure. */
+  .skip { background: #f1f1f1; border-color: #e0e0e0; color: #999; }
+  /* Blocks the declared keyboard does not have are dimmed, not removed, so the
+     grid stays the same size and a press from a "missing" block still shows up. */
+  .absent { opacity: .35; }
+  .absent .key { border-style: dashed; }
   /* Numpad cells are one unit (50px), so the pitch matches the main block. The
      block starts 50px down to line up with the number row, and its keys keep
      the same margins as everywhere else rather than filling the cell. */
@@ -28,16 +34,28 @@
   .pad .key { width: auto; height: auto; margin: 3px; }
   .bar { display: flex; gap: 16px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
   button.act { padding: 8px 14px; font: inherit; border: 1px solid #999; border-radius: 6px; background: #fff; cursor: pointer; }
+  .detect { margin: 0 0 16px; padding: 8px 12px; background: #fff; border: 1px solid #ddd; border-radius: 8px; color: #333; max-width: 820px; }
   .report { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 16px; max-width: 760px; }
   .report h2 { font-size: 16px; margin: 0 0 8px; }
   .report ul { margin: 4px 0 0; padding-left: 20px; }
   .report > p { margin: 8px 0 0; color: #1a1a1a; }
+  .report textarea { display: block; width: 100%; min-height: 190px; margin-top: 10px; padding: 10px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #1a1a1a; background: #fafafa; border: 1px solid #ddd; border-radius: 6px; resize: vertical; }
   .muted { color: #777; }
 </style>
 </head>
 <body>
 <h1>KeyCheck</h1>
 <p>Press every key once. Keys that respond turn green. Click a key to mark it as faulty. Press "Finish test" to mark every key you did not press as not responding. Fn cannot be detected by a browser. Everything stays in this page; nothing is sent anywhere.</p>
+<div class="detect" id="detect"></div>
+<p class="muted" style="margin:-8px 0 16px">
+  <label for="board">Keyboard:</label>
+  <select id="board" style="font:inherit;padding:3px 6px;border:1px solid #ccc;border-radius:6px;background:#fff">
+    <option value="auto" selected>Auto-detect</option>
+    <option value="full">Full-size (numpad + nav block)</option>
+    <option value="tkl">Tenkeyless (nav block, no numpad)</option>
+    <option value="laptop">Laptop / compact (no numpad, no nav block)</option>
+  </select>
+</p>
 <div class="kb">
   <div class="block" id="main"></div>
   <div class="block side" id="side"></div>
@@ -52,6 +70,16 @@
 <div class="report" id="report" hidden>
   <h2 id="verdict"></h2>
   <div id="lists"></div>
+  <div class="bar">
+    <button class="act" id="copy">Copy report</button>
+    <label class="muted" for="lang">Report language:</label>
+    <select id="lang" style="font:inherit;padding:3px 6px;border:1px solid #ccc;border-radius:6px;background:#fff">
+      <option value="en">English</option>
+      <option value="es">Espa&#241;ol</option>
+    </select>
+    <span class="muted">Paste it into a support ticket.</span>
+  </div>
+  <textarea id="reporttext" readonly aria-label="Plain-text report"></textarea>
 </div>
 <script>
 const U = 50; // one unit: 44px key + 3px margin each side, both axes
@@ -59,14 +87,25 @@ const FKEYS = Array.from({length: 12}, (_, i) => ["F" + (i + 1), "F" + (i + 1)])
 
 // Main block. Every row totals exactly 15 units; null is a fixed-width spacer
 // standing in for the physical gaps of a 104-key board.
-const ROWS = [
+const BASE_ROWS = [
   [["Escape", "Esc"], null, ...FKEYS, null],
   [["Backquote", "`"], ..."1234567890".split("").map(d => ["Digit" + d, d]), ["Minus", "-"], ["Equal", "="], ["Backspace", "Backspace", 2]],
   [["Tab", "Tab", 1.5], ..."QWERTYUIOP".split("").map(c => ["Key" + c, c]), ["BracketLeft", "["], ["BracketRight", "]"], ["Backslash", "\\", 1.5]],
   [["CapsLock", "Caps", 1.75], ..."ASDFGHJKL".split("").map(c => ["Key" + c, c]), ["Semicolon", ";"], ["Quote", "'"], ["Enter", "Enter", 2.25]],
-  [["ShiftLeft", "Shift", 2.25], ..."ZXCVBNM".split("").map(c => ["Key" + c, c]), ["Comma", ","], ["Period", "."], ["Slash", "/"], ["ShiftRight", "Shift", 2.75]],
-  [["ControlLeft", "Ctrl", 1.25], ["MetaLeft", "Win", 1.25], ["AltLeft", "Alt", 1.25], ["Space", "Space", 6.25], ["AltRight", "AltGr", 1.25], ["MetaRight", "Win", 1.25], ["ContextMenu", "Menu", 1.25], ["ControlRight", "Ctrl", 1.25]],
 ];
+const LETTER_ROW = "ZXCVBNM".split("").map(c => ["Key" + c, c]);
+const LOWER_TAIL = [["Comma", ","], ["Period", "."], ["Slash", "/"], ["ShiftRight", "Shift", 2.75]];
+const BOTTOM_ROW = [["ControlLeft", "Ctrl", 1.25], ["MetaLeft", "Win", 1.25], ["AltLeft", "Alt", 1.25], ["Space", "Space", 6.25], ["AltRight", "AltGr", 1.25], ["MetaRight", "Win", 1.25], ["ContextMenu", "Menu", 1.25], ["ControlRight", "Ctrl", 1.25]];
+
+// The bottom letter row is where ANSI and ISO differ in key count: ISO splits the
+// left Shift and puts the extra key between Shift and Z. Both variants total
+// exactly 15 units, so the grid stays aligned whichever one is drawn.
+function mainRows(iso) {
+  const bottom = iso
+    ? [["ShiftLeft", "Shift", 1.25], ["IntlBackslash", "<", 1], ...LETTER_ROW, ...LOWER_TAIL]
+    : [["ShiftLeft", "Shift", 2.25], ...LETTER_ROW, ...LOWER_TAIL];
+  return [...BASE_ROWS, bottom, BOTTOM_ROW];
+}
 
 // Navigation cluster: the 3x3 block above the arrows, then an inverted-T arrow pad.
 const NAV = [
@@ -88,9 +127,74 @@ const PAD = [
   ["Numpad0", "0", 5, 1, 1, 2], ["NumpadDecimal", ".", 5, 3, 1, 1],
 ];
 
-const keys = Object.create(null);  // code -> {label, el}
-const state = Object.create(null); // code -> "" | "ok" | "faulty" | "silent"
+// Which block each drawn key belongs to. build() fills this in from the grid it
+// actually drew, because the numpad, the navigation block, the system keys and the
+// Menu key are all optional on a real board.
+const GROUP = Object.create(null);
+
+const keys = Object.create(null);  // code -> {label, baseLabel, el}
+const state = Object.create(null); // code -> "" | "ok" | "faulty" | "silent" | "untested"
+const observed = Object.create(null); // code -> true, every code the browser reported
+const chars = Object.create(null);    // code -> the character that code produced
 let finished = false;
+let layoutMap = null;
+let boardMode = "auto"; // "auto" | "full" | "tkl" | "laptop", the manual block declaration
+let userDeclared = false; // whether the selector was ever changed by hand
+// ISO boards have one more key in the bottom letter row than ANSI ones. The grid is
+// redrawn when that changes, because the row cannot be laid out both ways at once.
+let isoDrawn = false;
+
+// getLayoutMap reports the character each physical key produces on the layout the
+// OS has active. Only Chromium exposes it, so the same table is also matched against
+// the characters the user actually typed, which every browser reports. Either source
+// names the layout in use; it does not describe the shape of the board, which is
+// inferred from the keys actually pressed.
+const LAYOUT_HINTS = [
+  { name: "Spanish (Spain)", need: ["Semicolon", "Equal"], ok: m => m.get("Semicolon") === "\u00f1" && m.get("Equal") === "\u00a1" },
+  { name: "Spanish (Latin America)", need: ["Semicolon", "Equal"], ok: m => m.get("Semicolon") === "\u00f1" },
+  { name: "Portuguese (Brazil, ABNT2)", need: ["Semicolon"], ok: m => m.get("Semicolon") === "\u00e7" },
+  { name: "German (QWERTZ)", need: ["KeyY", "KeyZ"], ok: m => m.get("KeyY") === "z" && m.get("KeyZ") === "y" },
+  { name: "French (AZERTY)", need: ["KeyQ", "KeyA"], ok: m => m.get("KeyQ") === "a" && m.get("KeyA") === "q" },
+  { name: "Italian", need: ["Semicolon"], ok: m => m.get("Semicolon") === "\u00f2" },
+  { name: "US (QWERTY)", need: ["Semicolon", "KeyQ"], ok: m => m.get("Semicolon") === ";" && m.get("KeyQ") === "q" },
+];
+
+// Both sources answer the same question, so a partial map is enough: require only
+// the keys a hint actually reads, otherwise one missing key would veto every hint.
+function matchLayout(read) {
+  for (const hint of LAYOUT_HINTS) {
+    if (!hint.need.every(c => read(c) !== undefined)) continue;
+    try { if (hint.ok({ get: read })) return hint.name; } catch (e) { /* partial map */ }
+  }
+  return null;
+}
+
+function layoutInfo() {
+  if (layoutMap) {
+    const name = matchLayout(c => layoutMap.get(c));
+    if (name) return { name, source: "map" };
+  }
+  const typed = matchLayout(c => chars[c]);
+  if (typed) return { name: typed, source: "typed" };
+  if (layoutMap) return { name: "unrecognized", source: "map" };
+  return { name: null, source: null };
+}
+
+function layoutLabel(lang) {
+  const info = layoutInfo();
+  if (!info.name) return null;
+  const src = info.source === "map"
+    ? (lang === "es" ? "mapa del navegador" : "browser layout map")
+    : (lang === "es" ? "teclas pulsadas" : "keys you typed");
+  const name = info.name === "unrecognized"
+    ? (lang === "es" ? "no reconocida" : "unrecognized")
+    : info.name;
+  return name + " (" + src + ")";
+}
+
+function layoutName() {
+  return layoutInfo().name;
+}
 
 function makeKey(code, label, w) {
   const el = document.createElement("button");
@@ -102,9 +206,35 @@ function makeKey(code, label, w) {
   el.setAttribute("aria-label", label + " (" + code + ")");
   if (w) el.style.width = (w * U - 6) + "px";
   el.addEventListener("click", () => { el.blur(); toggleFaulty(code); });
-  keys[code] = { label, el };
+  // The label the ANSI grid was authored with, kept so the layout relabel is
+  // reversible and never compounds on itself.
+  keys[code] = { label, baseLabel: label, el };
   state[code] = "";
   return el;
+}
+
+function labelOf(code) {
+  return keys[code] ? keys[code].el.textContent : code;
+}
+
+// Relabel every key that stands for one character with the character the active
+// layout actually produces. A Spanish board then shows n-tilde on the key where a
+// US board prints a semicolon, so the grid matches the keycaps in front of you.
+// Named keys (Enter, Shift, Backspace) and the numpad keep their labels.
+// The layout map is the authoritative source. Without it (Firefox, Safari) the
+// characters the user actually typed are used, so the labels fill in as the test
+// proceeds instead of staying on the US printing forever.
+function applyLayoutLabels() {
+  for (const code of Object.keys(keys)) {
+    const k = keys[code];
+    let label = k.baseLabel;
+    if (k.baseLabel.length === 1) {
+      const ch = layoutMap ? layoutMap.get(code) : chars[code];
+      if (typeof ch === "string" && ch.length === 1) label = ch;
+    }
+    if (k.el.textContent !== label) k.el.textContent = label;
+    k.el.setAttribute("aria-label", label + " (" + code + ")");
+  }
 }
 
 function spacer(w) {
@@ -123,43 +253,159 @@ function makeRow(cells) {
   return r;
 }
 
-function build() {
+// The grid is drawn once per board variant. Rebuilding is cheaper and simpler than
+// mutating, and it keeps the DOM and the state keyed by exactly the same codes.
+function clear(el) {
+  while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+function build(iso) {
+  for (const code of Object.keys(keys)) { delete keys[code]; delete state[code]; }
+
   const main = document.getElementById("main");
-  for (const row of ROWS) main.appendChild(makeRow(row));
+  clear(main);
+  for (const row of mainRows(iso)) main.appendChild(makeRow(row));
 
   const side = document.getElementById("side");
-  for (const row of NAV) side.appendChild(makeRow(row));
+  clear(side);
+  for (const row of NAV) {
+    const r = makeRow(row);
+    r.className = "row navrow";
+    side.appendChild(r);
+  }
   const arrowPad = document.createElement("div");
   arrowPad.className = "arrows";
   for (const row of ARROWS) arrowPad.appendChild(makeRow(row));
   side.appendChild(arrowPad);
 
   const pad = document.getElementById("pad");
+  clear(pad);
   for (const [code, label, row, col, rowSpan, colSpan] of PAD) {
     const el = makeKey(code, label, 0);
     el.style.gridRow = row + " / span " + rowSpan;
     el.style.gridColumn = col + " / span " + colSpan;
     pad.appendChild(el);
   }
+
+  // Rebuild the per-code block map from the grid that was actually drawn.
+  for (const code of Object.keys(GROUP)) delete GROUP[code];
+  for (const row of mainRows(iso)) for (const cell of row) if (cell) GROUP[cell[0]] = "main";
+  for (const row of NAV) for (const cell of row) if (cell) GROUP[cell[0]] = "nav";
+  for (const row of ARROWS) for (const cell of row) if (cell) GROUP[cell[0]] = "arrows";
+  for (const cell of PAD) GROUP[cell[0]] = "pad";
+  for (const code of ["PrintScreen", "ScrollLock", "Pause"]) GROUP[code] = "sys";
+  GROUP["ContextMenu"] = "menu";
+}
+
+// Dim the blocks the declared board does not have. Nothing is removed: a key from
+// an "absent" block that still fires proves the declaration wrong, and it has to
+// stay visible when that happens.
+function applyBoard() {
+  const pad = document.getElementById("pad");
+  const side = document.getElementById("side");
+  const noPad = boardMode === "laptop";
+  const noNav = boardMode === "laptop";
+  pad.classList.toggle("absent", noPad);
+  for (const r of side.querySelectorAll(".navrow")) r.classList.toggle("absent", noNav);
+}
+
+// Every code the browser reported. Two sources read it: shape() asks which blocks
+// the board has, extraKeys() asks which reported keys the drawn grid never covers.
+const seen = list => list.some(c => observed[c]);
+
+function shape() {
+  return {
+    pad: seen(["Numpad1", "Numpad7", "NumLock", "Numpad0", "NumpadEnter"]),
+    nav: seen(["Insert", "Home", "PageUp", "Delete", "End", "PageDown"]),
+    arrows: seen(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]),
+    sys: seen(["PrintScreen", "ScrollLock", "Pause"]),
+    menu: !!observed["ContextMenu"],
+    iso: !!observed["IntlBackslash"],
+    jis: !!(observed["IntlRo"] || observed["IntlYen"]),
+  };
+}
+
+// Codes the browser reported that the drawn grid has no cell for: the ISO extra
+// key, JIS keys, media keys, and anything else a specific board adds. They cannot
+// be scored, but leaving them out of the report hides evidence the user needs.
+function extraKeys() {
+  return Object.keys(observed).filter(c => !(c in GROUP)).sort();
+}
+
+// Blocks the board was never seen to have. Under "auto" the only evidence is what
+// was pressed, so an untouched block is untested rather than broken — that is the
+// laptop case. A manual declaration overrides the evidence, because a user who says
+// "this is a full-size board" is reporting that the numpad keys are present and
+// should have responded.
+function hasBlock(group, s) {
+  if (group === "main") return true;
+  if (group === "arrows") return true;
+  if (group === "pad") return s.pad || boardMode === "full" || boardMode === "tkl";
+  if (group === "nav") return s.nav || boardMode === "full" || boardMode === "tkl";
+  if (group === "sys") return s.sys || boardMode === "full" || boardMode === "tkl";
+  if (group === "menu") return s.menu || boardMode === "full" || boardMode === "tkl";
+  return true;
+}
+
+// State a key falls back to after the test is finished: a block that was never
+// touched is "untested", not a failure, because the keyboard may not have it.
+function baseState(code) {
+  if (!finished) return "";
+  return hasBlock(GROUP[code], shape()) ? "silent" : "untested";
 }
 
 function count() {
   const all = Object.keys(state);
-  const ok = all.filter(c => state[c] === "ok").length;
-  const faulty = all.filter(c => state[c] === "faulty").length;
-  const silent = all.filter(c => state[c] === "silent").length;
-  return { all, ok, faulty, silent, pressed: all.length - ok - faulty - silent };
+  const tally = s => all.filter(c => state[c] === s).length;
+  const ok = tally("ok"), faulty = tally("faulty"), silent = tally("silent"), untested = tally("untested");
+  return { all, ok, faulty, silent, untested, pressed: all.length - ok - faulty - silent - untested };
 }
 
+// The layout map arrives asynchronously and may be missing, so the relabel and the
+// detect strip both run from paint(); calling it there keeps one source of truth.
 function paint() {
+  // A board that turned out to be ISO needs the extra key drawn, and one that turned
+  // out to be ANSI needs it gone. Rebuilding resets state, so carry it across.
+  const wantIso = !!observed["IntlBackslash"] || !!observed["IntlRo"];
+  if (wantIso !== isoDrawn) {
+    const carry = { state: Object.assign(Object.create(null), state), observed: Object.assign(Object.create(null), observed), chars: Object.assign(Object.create(null), chars), finished };
+    build(wantIso);
+    isoDrawn = wantIso;
+    for (const c in carry.state) if (c in state) state[c] = carry.state[c];
+    for (const c in carry.observed) observed[c] = carry.observed[c];
+    for (const c in carry.chars) chars[c] = carry.chars[c];
+    finished = carry.finished;
+  }
+  applyLayoutLabels();
   for (const code of Object.keys(state)) {
     const s = state[code];
-    keys[code].el.className = "key" + (s === "ok" ? " ok" : s ? " bad" : "");
+    const mod = s === "ok" ? " ok" : (s === "faulty" || s === "silent") ? " bad" : s === "untested" ? " skip" : "";
+    keys[code].el.className = "key" + mod;
   }
   const c = count();
   document.getElementById("count").textContent =
-    `${c.ok} OK, ${c.pressed} not pressed, ${c.silent} did not respond, ${c.faulty} marked faulty (of ${c.all.length})`;
+    `${c.ok} OK, ${c.pressed} not pressed, ${c.silent} did not respond, ${c.faulty} marked faulty, ${c.untested} not tested (of ${c.all.length})`;
+  renderDetect();
   renderReport();
+}
+
+function renderDetect() {
+  const s = shape();
+  const info = layoutInfo();
+  const seen = (flag, on, off) => (flag ? on : off);
+  const layout = info.name
+    ? layoutLabel("en")
+    : (navigator.keyboard && navigator.keyboard.getLayoutMap
+        ? "not readable yet, press a few keys"
+        : "not readable in this browser, press a few keys");
+  const parts = [
+    "Layout: " + layout,
+    "ISO extra key: " + seen(s.iso, "seen", "not seen"),
+    "Numpad: " + seen(s.pad, "seen", "not seen"),
+    "Nav cluster: " + seen(s.nav, "seen", "not seen"),
+    "Arrows: " + seen(s.arrows, "seen", "not seen"),
+  ];
+  document.getElementById("detect").textContent = parts.join(" \u00b7 ");
 }
 
 function renderReport() {
@@ -169,18 +415,20 @@ function renderReport() {
   lists.textContent = "";
   if (!finished) return;
 
-  const names = s => Object.keys(state).filter(c => state[c] === s).map(c => keys[c].label + " (" + c + ")");
-  const silent = names("silent"), faulty = names("faulty");
-  document.getElementById("verdict").textContent = silent.length + faulty.length === 0
-    ? "All keys responded."
-    : `${silent.length + faulty.length} faulty key(s) found, highlighted in red above.`;
+  const names = s => Object.keys(state).filter(c => state[c] === s).map(c => labelOf(c) + " (" + c + ")");
+  const silent = names("silent"), faulty = names("faulty"), untested = names("untested");
+  const failed = silent.length + faulty.length;
+  document.getElementById("verdict").textContent = failed === 0
+    ? (untested.length ? "All tested keys responded." : "All keys responded.")
+    : `${failed} faulty key(s) found, highlighted in red above.`;
 
-  const section = (title, items) => {
+  const section = (title, items, note) => {
     if (!items.length) return;
     const head = document.createElement("p");
     const strong = document.createElement("b");
     strong.textContent = title;
     head.appendChild(strong);
+    if (note) head.appendChild(document.createTextNode(" " + note));
     lists.appendChild(head);
     const ul = document.createElement("ul");
     for (const item of items) {
@@ -192,43 +440,205 @@ function renderReport() {
   };
   section("Did not respond", silent);
   section("Marked faulty by hand", faulty);
+  section("Not tested", untested, "No key from this block was pressed, so it is unknown whether this keyboard has it.");
+  // Keys the grid does not draw still fired, which is exactly what a support
+  // ticket needs to know: it proves the board has keys this test cannot score.
+  const extra = extraKeys();
+  section("Other keys seen, outside the drawn grid", extra.map(c => c + " (" + (chars[c] || "no character") + ")"));
+  document.getElementById("reporttext").value = reportText();
+}
+
+// Report strings. The Spanish set exists because the point of this report is to be
+// pasted into a support ticket, and a Spanish ticket needs Spanish headings.
+const STR = {
+  en: {
+    title: "KeyCheck report",
+    generated: "Generated",
+    browser: "Browser",
+    osLang: "OS language",
+    layout: "Detected layout",
+    declaration: "Keyboard declaration",
+    shape: "Board shape",
+    checked: "Keys checked",
+    totals: "Totals",
+    notDetected: "not detected",
+    fromSelector: "the selector",
+    fromDefault: "the default, never changed",
+    full: "full-size", tkl: "tenkeyless", laptop: "laptop", auto: "auto-detected",
+    iso: "ISO (IntlBackslash seen)", jis: "JIS (IntlRo/IntlYen seen)", ansi: "ANSI (no IntlBackslash seen)",
+    keysSeen: "keys seen", noKeySeen: "no key seen",
+    numpad: "numpad", navBlock: "navigation block", arrows: "arrows",
+    ok: "OK", silent: "did not respond", faulty: "marked faulty", untested: "not tested",
+    didNotRespond: "Did not respond",
+    markedFaulty: "Marked faulty by hand",
+    notTested: "Not tested, block never used",
+    otherKeys: "Other keys seen, outside the drawn grid",
+    noChar: "no character",
+    none: "none",
+  },
+  es: {
+    title: "Informe de KeyCheck",
+    generated: "Generado",
+    browser: "Navegador",
+    osLang: "Idioma del sistema",
+    layout: "Distribuci\u00f3n detectada",
+    declaration: "Teclado declarado",
+    shape: "Forma del teclado",
+    checked: "Teclas comprobadas",
+    totals: "Totales",
+    notDetected: "no detectada",
+    fromSelector: "el selector",
+    fromDefault: "el valor por defecto, sin cambios",
+    full: "completo", tkl: "sin teclado num\u00e9rico", laptop: "port\u00e1til", auto: "detectado autom\u00e1ticamente",
+    iso: "ISO (se vio IntlBackslash)", jis: "JIS (se vieron IntlRo/IntlYen)", ansi: "ANSI (no se vio IntlBackslash)",
+    keysSeen: "teclas vistas", noKeySeen: "ninguna tecla vista",
+    numpad: "teclado num\u00e9rico", navBlock: "bloque de navegaci\u00f3n", arrows: "flechas",
+    ok: "OK", silent: "sin respuesta", faulty: "marcadas como fallo", untested: "sin probar",
+    didNotRespond: "Sin respuesta",
+    markedFaulty: "Marcadas como fallo a mano",
+    notTested: "Sin probar, bloque nunca usado",
+    otherKeys: "Otras teclas vistas, fuera de la rejilla dibujada",
+    noChar: "sin car\u00e1cter",
+    none: "ninguna",
+  },
+};
+let reportLang = "en";
+
+function reportText() {
+  const t = STR[reportLang];
+  const c = count();
+  const s = shape();
+  const info = layoutInfo();
+  const names = st => Object.keys(state).filter(k => state[k] === st).map(k => labelOf(k) + " (" + k + ")");
+  const line = (title, items) => {
+    const out = [items.length ? title + " (" + items.length + "):" : title + ": " + t.none];
+    for (const i of items) out.push("- " + i);
+    return out;
+  };
+  const out = [];
+  out.push(t.title);
+  out.push(t.generated + ": " + new Date().toISOString());
+  out.push(t.browser + ": " + navigator.userAgent);
+  out.push(t.osLang + ": " + (navigator.language || "unknown"));
+  out.push(t.layout + ": " + (info.name ? layoutLabel(reportLang) : t.notDetected));
+  out.push(t.declaration + ": " + t[boardMode] + " (" + (userDeclared ? t.fromSelector : t.fromDefault) + ")");
+  out.push(t.shape + ": " + (s.iso ? t.iso : s.jis ? t.jis : t.ansi)
+    + "; " + t.numpad + ": " + (s.pad ? t.keysSeen : t.noKeySeen)
+    + "; " + t.navBlock + ": " + (s.nav ? t.keysSeen : t.noKeySeen)
+    + "; " + t.arrows + ": " + (s.arrows ? t.keysSeen : t.noKeySeen));
+  out.push(t.checked + ": " + c.all.length);
+  out.push(t.totals + ": " + c.ok + " " + t.ok + ", " + c.silent + " " + t.silent + ", " + c.faulty + " " + t.faulty + ", " + c.untested + " " + t.untested);
+  out.push("");
+  out.push(...line(t.didNotRespond, names("silent")));
+  out.push("");
+  out.push(...line(t.markedFaulty, names("faulty")));
+  if (c.untested) {
+    out.push("");
+    out.push(...line(t.notTested, names("untested")));
+  }
+  const extra = extraKeys();
+  if (extra.length) {
+    out.push("");
+    out.push(...line(t.otherKeys, extra.map(k => k + " (" + (chars[k] || t.noChar) + ")")));
+  }
+  return out.join("\n");
 }
 
 function onKey(e) {
   // Tab stays untouched so the action buttons remain reachable, and Space/Enter
   // still activate them while focused. Everything else is captured for the test.
+  // The report textarea keeps its normal editing keys so the report can be copied.
+  if (e.target && e.target.tagName === "TEXTAREA") return;
   const onButton = String((e.target && e.target.className) || "").split(" ").includes("act");
   const activating = onButton && (e.code === "Space" || e.code === "Enter" || e.code === "NumpadEnter");
   if (e.code !== "Tab" && !activating) e.preventDefault();
   document.getElementById("last").textContent = "Last key: " + (e.code || e.key);
+  // Snapshot before recording this press: a key firing from a block the declared
+  // board does not have disproves the declaration, so bring that block back.
+  const wasBlocked = e.code && GROUP[e.code] && !hasBlock(GROUP[e.code], shape());
+  if (e.code) {
+    observed[e.code] = true;
+    // Only the key itself names its character; modifiers report a name, not a glyph.
+    if (e.key && e.key.length === 1) chars[e.code] = e.key;
+  }
+  if (wasBlocked) {
+    boardMode = GROUP[e.code] === "pad" ? "full" : "tkl";
+    document.getElementById("board").value = boardMode;
+    if (finished) for (const c in state) if (state[c] === "untested") state[c] = baseState(c);
+    applyBoard();
+  }
   if (e.code in state && state[e.code] !== "faulty") state[e.code] = "ok";
   paint();
 }
 
 function toggleFaulty(code) {
-  if (state[code] === "faulty") state[code] = finished ? "silent" : "";
-  else state[code] = "faulty";
+  state[code] = state[code] === "faulty" ? baseState(code) : "faulty";
   paint();
 }
 
 function finish() {
-  for (const c in state) if (!state[c]) state[c] = "silent";
   finished = true;
+  for (const c in state) if (!state[c]) state[c] = baseState(c);
   paint();
 }
 
 function reset() {
   for (const c in state) state[c] = "";
+  for (const c in observed) delete observed[c];
+  for (const c in chars) delete chars[c];
   finished = false;
   document.getElementById("last").textContent = "Last key: none";
   paint();
 }
 
+function copyReport() {
+  const box = document.getElementById("reporttext");
+  const btn = document.getElementById("copy");
+  box.value = reportText();
+  box.focus();
+  box.select();
+  const done = ok => {
+    btn.textContent = ok ? "Copied" : "Press Ctrl+C to copy";
+    setTimeout(() => { btn.textContent = "Copy report"; }, 2500);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(box.value).then(() => done(true), () => done(document.execCommand && document.execCommand("copy")));
+  } else {
+    done(document.execCommand && document.execCommand("copy"));
+  }
+}
+
 build();
 document.getElementById("finish").addEventListener("click", () => { document.activeElement.blur(); finish(); });
 document.getElementById("reset").addEventListener("click", () => { document.activeElement.blur(); reset(); });
+document.getElementById("copy").addEventListener("click", copyReport);
+document.getElementById("lang").addEventListener("change", e => {
+  reportLang = e.target.value;
+  if (finished) document.getElementById("reporttext").value = reportText();
+});
+// Changing the declared board re-scores the blocks and hides the ones this board
+// does not have, so an unfinished test never shows a block the board lacks.
+document.getElementById("board").addEventListener("change", e => {
+  boardMode = e.target.value;
+  userDeclared = boardMode !== "auto";
+  // Re-score keys that were never physically tested; a block that just became
+  // "absent" must drop out of the failures, and one that came back must return.
+  if (finished) {
+    for (const c in state) {
+      if (state[c] === "silent" || state[c] === "untested") state[c] = baseState(c);
+    }
+  }
+  applyBoard();
+  paint();
+});
 window.addEventListener("keydown", onKey);
 window.addEventListener("keyup", onKey);
+if (navigator.keyboard && navigator.keyboard.getLayoutMap) {
+  navigator.keyboard.getLayoutMap().then(map => { layoutMap = map; paint(); }).catch(() => {});
+}
+applyBoard();
+isoDrawn = !!observed["IntlBackslash"] || !!observed["IntlRo"];
+build(isoDrawn);
 paint();
 </script>
 </body>
